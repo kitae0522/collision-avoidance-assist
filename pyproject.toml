@@ -1,0 +1,6 @@
+[project]
+name = "collision-avoidance-assist"
+version = "0.1.0"
+description = "카메라 한 대로 앞 장애물 거리를 추정해 긴급 제동을 판단하고, 모델 크기와 추론 지연이 속도별 안전에 주는 영향을 측정합니다"
+requires-python = ">=3.12,<3.13"
+dependencies = ["numpy>=2", "matplotlib>=3.9"]
