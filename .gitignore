@@ -5,3 +5,4 @@ __pycache__/
 .direnv/
 .ruff_cache/
 data/
+results/
