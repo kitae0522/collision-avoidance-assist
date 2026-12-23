@@ -4,7 +4,7 @@ from torchvision import models
 
 IMAGENET_MEAN = torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
 IMAGENET_STD = torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
-GEOMETRY_FEATURES = 6
+GEOMETRY_FEATURES = 7  # box position and size, then is-pedestrian
 
 
 def image_backbone(name: str) -> tuple[nn.Module, int]:

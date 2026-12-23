@@ -6,7 +6,7 @@ import torch
 from PIL import Image
 from transformers import AutoImageProcessor, AutoModelForDepthEstimation
 
-from kitti import Box2D, image_path, is_clear_car, load_objects
+from kitti import Box2D, image_path, is_target, load_objects
 
 MODELS = {
     "small": "depth-anything/Depth-Anything-V2-Metric-Outdoor-Small-hf",
@@ -63,7 +63,7 @@ def main() -> None:
         f"frame {args.frame_id}, model {args.size}, inference {elapsed_ms:.0f} ms on {DEVICE}"
     )
     print(f"{'true (m)':>9} {'estimated (m)':>14} {'error (m)':>10}")
-    for obj in filter(is_clear_car, load_objects(args.frame_id)):
+    for obj in filter(is_target, load_objects(args.frame_id)):
         estimated = box_distance_m(depth_map, obj.box)
         print(
             f"{obj.distance_m:9.1f} {estimated:14.1f} {estimated - obj.distance_m:+10.1f}"

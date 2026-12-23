@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 KITTI_ROOT = Path("data/kitti/training")
+TARGET_KINDS = ("Car", "Pedestrian")
 
 
 @dataclass(frozen=True)
@@ -39,8 +40,9 @@ def load_objects(frame_id: str) -> list[KittiObject]:
     return objects
 
 
-def is_clear_car(obj: KittiObject) -> bool:
-    return obj.kind == "Car" and obj.truncated < 0.3 and obj.occluded <= 1
+def is_target(obj: KittiObject) -> bool:
+    """A car or pedestrian that is mostly inside the image and mostly visible."""
+    return obj.kind in TARGET_KINDS and obj.truncated < 0.3 and obj.occluded <= 1
 
 
 def image_path(frame_id: str) -> Path:

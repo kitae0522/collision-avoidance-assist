@@ -19,7 +19,8 @@ settings.update({"sync": False})
 DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
 CHECKPOINTS = Path("checkpoints")
 RESULTS = Path("results")
-VEHICLE_CLASSES = ("car", "truck", "bus")
+# COCO class the detector reports -> KITTI kind it stands for
+TARGET_CLASSES = {"car": "Car", "truck": "Car", "bus": "Car", "person": "Pedestrian"}
 MIN_SCORE = 0.05
 
 
@@ -74,8 +75,13 @@ DETECTORS = {
 }
 
 
-def detect_vehicles(detector, image: Image.Image) -> list[Detection]:
-    return [d for d in detector.detect(image) if d.kind in VEHICLE_CLASSES]
+def detect_targets(detector, image: Image.Image) -> list[Detection]:
+    """Detections of cars and pedestrians, with `kind` given as the KITTI kind."""
+    return [
+        Detection(d.box, d.score, TARGET_CLASSES[d.kind])
+        for d in detector.detect(image)
+        if d.kind in TARGET_CLASSES
+    ]
 
 
 def detections_path(name: str) -> Path:
@@ -101,7 +107,7 @@ def run_detector(name: str, frames: list[str]) -> None:
         for i, frame in enumerate([frames[0], *frames]):
             image = Image.open(image_path(frame)).convert("RGB")
             start = time.perf_counter()
-            found = detect_vehicles(detector, image)
+            found = detect_targets(detector, image)
             elapsed_ms = (time.perf_counter() - start) * 1000
             if i == 0:
                 continue

@@ -5,8 +5,8 @@ from contextlib import ExitStack
 from PIL import Image
 
 from depth_baseline import MODELS, DepthModel, box_distance_m
-from kitti import image_path, is_clear_car, load_objects
-from matching import DetectorBoxes, estimates_for_cars, load_detector_boxes
+from kitti import image_path, is_target, load_objects
+from matching import DetectorBoxes, estimates_for_targets, load_detector_boxes
 from result_files import result_writer
 from splits import split_by_drive
 
@@ -27,22 +27,21 @@ def evaluate(size: str, frames: list[str], sources: list[DetectorBoxes]) -> None
             depth_map = model.predict(image)
             depth_ms = (time.perf_counter() - start) * 1000
 
-            cars = [obj for obj in load_objects(frame) if is_clear_car(obj)]
-            true_m = [car.distance_m for car in cars]
+            targets = [obj for obj in load_objects(frame) if is_target(obj)]
             truth_boxes.add(
                 frame,
                 depth_ms,
-                true_m,
-                [box_distance_m(depth_map, car.box) for car in cars],
+                targets,
+                [box_distance_m(depth_map, t.box) for t in targets],
             )
             for source, writer in zip(sources, detector_boxes):
                 detections = source.in_frame(frame)
                 writer.add(
                     frame,
                     source.latency_ms[frame] + depth_ms,
-                    true_m,
-                    estimates_for_cars(
-                        cars,
+                    targets,
+                    estimates_for_targets(
+                        targets,
                         detections,
                         [box_distance_m(depth_map, d.box) for d in detections],
                     ),

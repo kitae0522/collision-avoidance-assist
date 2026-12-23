@@ -4,8 +4,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from detectors import DETECTORS
-from matching import choose_min_score, detection_counts
+from kitti import TARGET_KINDS
+from matching import detection_counts, load_detector_boxes
 from safety_sim import Perception, available_results, load_perception
 from splits import split_by_drive
 
@@ -53,56 +53,71 @@ def print_table(perceptions: list[Perception]) -> None:
 
 def print_detectors() -> None:
     split = split_by_drive()
-    print(f"\n{'detector':<12} {'min score':>9} {'recall %':>9} {'precision %':>12}")
-    for name in DETECTORS:
-        min_score = choose_min_score(name, split.val)
-        found, missed, false_positives = detection_counts(name, split.test, min_score)
-        print(
-            f"{name:<12} {min_score:9.2f} {found / (found + missed) * 100:9.1f} "
-            f"{found / (found + false_positives) * 100:12.1f}"
-        )
+    print(
+        f"\n{'detector':<12} {'kind':<11} {'min score':>9} {'recall %':>9} "
+        f"{'precision %':>12}"
+    )
+    for source in load_detector_boxes(split.val):
+        for kind in TARGET_KINDS:
+            found, missed, false_positives = detection_counts(
+                source.detections, split.test, kind
+            )
+            print(
+                f"{source.name:<12} {kind:<11} {source.min_scores[kind]:9.2f} "
+                f"{found / (found + missed) * 100:9.1f} "
+                f"{found / (found + false_positives) * 100:12.1f}"
+            )
 
 
 def plot_bins(
-    perceptions: list[Perception],
+    by_kind: dict[str, list[Perception]],
     statistic,
     path: Path,
     ylabel: str,
     title: str,
     label=lambda name: name,
 ):
-    fig, ax = plt.subplots(figsize=(8, 5), dpi=150)
-    for p in perceptions:
-        ax.plot(BIN_LABELS, per_bin(p, statistic), marker="o", label=label(p.name))
-    ax.set_xlabel("True distance (m)")
-    ax.set_ylabel(ylabel)
-    ax.set_title(title)
-    ax.set_ylim(bottom=0)
-    ax.grid(alpha=0.3)
-    ax.legend()
+    fig, axes = plt.subplots(1, len(by_kind), figsize=(14, 5), dpi=150, sharey=True)
+    for ax, (kind, perceptions) in zip(axes, by_kind.items()):
+        for p in perceptions:
+            ax.plot(BIN_LABELS, per_bin(p, statistic), marker="o", label=label(p.name))
+        ax.set_title(f"{kind}: {title}")
+        ax.set_xlabel("True distance (m)")
+        ax.set_ylim(bottom=0)
+        ax.grid(alpha=0.3)
+        ax.legend()
+    axes[0].set_ylabel(ylabel)
     path.parent.mkdir(exist_ok=True)
     fig.savefig(path, bbox_inches="tight")
     print(f"saved {path}")
 
 
 def main() -> None:
-    perceptions = [load_perception(name) for name in available_results()]
-    print_table(perceptions)
+    by_kind = {
+        kind: [load_perception(name, kind) for name in available_results()]
+        for kind in TARGET_KINDS
+    }
+    for kind, perceptions in by_kind.items():
+        print(f"\n== {kind}")
+        print_table(perceptions)
     print_detectors()
 
     plot_bins(
-        [p for p in perceptions if "@" not in p.name],
+        {k: [p for p in ps if "@" not in p.name] for k, ps in by_kind.items()},
         mean_absolute_error_m,
         ERROR_FIGURE,
         "Mean absolute error (m)",
-        "Distance error on KITTI cars, ground-truth boxes (held-out drives)",
+        "distance error, ground-truth boxes",
     )
     plot_bins(
-        [p for p in perceptions if p.name.startswith("own_geometry@")],
+        {
+            k: [p for p in ps if p.name.startswith("own_geometry@")]
+            for k, ps in by_kind.items()
+        },
         detection_rate,
         DETECTION_FIGURE,
-        "Cars found",
-        "Share of clear KITTI cars each detector finds (held-out drives)",
+        "Share found",
+        "share each detector finds",
         label=lambda name: name.split("@")[1],
     )
 

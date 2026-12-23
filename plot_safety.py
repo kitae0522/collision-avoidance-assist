@@ -3,6 +3,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
+from kitti import TARGET_KINDS
 from safety_sim import (
     BOX_SOURCES,
     DISTANCE_MODELS,
@@ -81,58 +82,64 @@ def shortest_safe_cut_in_m(perception, speed_kmph: float, rng) -> float:
     return np.nan
 
 
-def plot_with_detectors(perceptions, rng, speed_kmph: float = 50) -> None:
-    by_name = {p.name: p for p in perceptions}
-    fig, ax = plt.subplots(figsize=(12, 4.5), dpi=150)
+def plot_with_detectors(by_kind, rng, speed_kmph: float = 50) -> None:
+    fig, axes = plt.subplots(len(by_kind), 1, figsize=(12, 9), dpi=150, sharey=True)
     width = 0.8 / len(BOX_SOURCES)
-    print(f"\nshortest cut-in with <5% collisions at {speed_kmph} km/h (m)")
-    for i, source in enumerate(BOX_SOURCES):
-        distances = [
-            shortest_safe_cut_in_m(by_name[m + source], speed_kmph, rng)
-            if m + source in by_name
-            else np.nan
-            for m in DISTANCE_MODELS
-        ]
-        print(source or "@ground_truth", " ".join(f"{d:6.1f}" for d in distances))
-        positions = np.arange(len(DISTANCE_MODELS)) + (i - 1.5) * width
-        bars = ax.bar(
-            positions,
-            distances,
-            width,
-            label=source.lstrip("@") or "ground-truth boxes",
+    for ax, (kind, perceptions) in zip(axes, by_kind.items()):
+        by_name = {p.name: p for p in perceptions}
+        print(f"\n{kind}: shortest appearance distance with <5% collisions (m)")
+        for i, source in enumerate(BOX_SOURCES):
+            distances = [
+                shortest_safe_cut_in_m(by_name[m + source], speed_kmph, rng)
+                if m + source in by_name
+                else np.nan
+                for m in DISTANCE_MODELS
+            ]
+            print(source or "@ground_truth", " ".join(f"{d:6.1f}" for d in distances))
+            positions = np.arange(len(DISTANCE_MODELS)) + (i - 1.5) * width
+            bars = ax.bar(
+                positions,
+                distances,
+                width,
+                label=source.lstrip("@") or "ground-truth boxes",
+            )
+            for x, d in zip(positions, distances):
+                if np.isnan(d):
+                    ax.text(
+                        x,
+                        1,
+                        "never",
+                        rotation=90,
+                        ha="center",
+                        va="bottom",
+                        color=bars.patches[0].get_facecolor(),
+                        fontsize=8,
+                    )
+        ax.set_xticks(range(len(DISTANCE_MODELS)), DISTANCE_MODELS)
+        ax.set_ylabel("Shortest safe distance (m)\n(never = not safe within 120 m)")
+        ax.set_title(
+            f"{kind} appears ahead at {speed_kmph} km/h: shortest distance with "
+            f"collision rate under {SAFE_COLLISION_RATE:.0%}, lower is better"
         )
-        for x, d in zip(positions, distances):
-            if np.isnan(d):
-                ax.text(
-                    x,
-                    1,
-                    "never",
-                    rotation=90,
-                    ha="center",
-                    va="bottom",
-                    color=bars.patches[0].get_facecolor(),
-                    fontsize=8,
-                )
-    ax.set_xticks(range(len(DISTANCE_MODELS)), DISTANCE_MODELS)
-    ax.set_ylabel("Shortest safe cut-in distance (m)\n(never = not safe within 120 m)")
-    ax.set_title(
-        f"B. Shortest cut-in a car survives at {speed_kmph} km/h "
-        f"(collision rate under {SAFE_COLLISION_RATE:.0%}), lower is better"
-    )
-    ax.grid(alpha=0.3, axis="y")
-    ax.legend()
+        ax.grid(alpha=0.3, axis="y")
+        ax.legend()
+    fig.tight_layout()
     fig.savefig(DETECTOR_FIGURE, bbox_inches="tight")
     print(f"saved {DETECTOR_FIGURE}")
 
 
 def main() -> None:
-    perceptions = [load_perception(name) for name in available_results()]
-    for p in perceptions:
+    by_kind = {
+        kind: [load_perception(name, kind) for name in available_results()]
+        for kind in TARGET_KINDS
+    }
+    cars = by_kind["Car"]
+    for p in cars:
         print(f"{p.name}: worst delay {p.worst_delay_s * 1000:.0f} ms")
-    truth_boxes = [p for p in perceptions if "@" not in p.name]
+    truth_boxes = [p for p in cars if "@" not in p.name]
     plot_approach(truth_boxes, np.random.default_rng(0))
     plot_cut_in(truth_boxes, np.random.default_rng(0))
-    plot_with_detectors(perceptions, np.random.default_rng(0))
+    plot_with_detectors(by_kind, np.random.default_rng(0))
 
 
 if __name__ == "__main__":

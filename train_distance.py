@@ -6,10 +6,10 @@ import numpy as np
 import torch
 from PIL import Image
 
-from car_dataset import CarSet, box_geometry, crop_car, load_cars
 from distance_model import DistanceNet
-from kitti import image_path, is_clear_car, load_objects
-from matching import DetectorBoxes, estimates_for_cars, load_detector_boxes
+from kitti import TARGET_KINDS, Box2D, image_path, is_target, load_objects
+from matching import DetectorBoxes, estimates_for_targets, load_detector_boxes
+from object_dataset import ObjectSet, box_geometry, crop_object, load_object_set
 from result_files import result_writer
 from splits import Split, split_by_drive
 
@@ -18,11 +18,11 @@ CHECKPOINTS = Path("checkpoints")
 BATCH_SIZE = 128
 
 
-def to_tensors(cars: CarSet) -> tuple[torch.Tensor, ...]:
+def to_tensors(objects: ObjectSet) -> tuple[torch.Tensor, ...]:
     return (
-        torch.from_numpy(cars.crops),
-        torch.from_numpy(cars.geometry),
-        torch.from_numpy(np.log(cars.distances_m)),
+        torch.from_numpy(objects.crops),
+        torch.from_numpy(objects.geometry),
+        torch.from_numpy(np.log(objects.distances_m)),
     )
 
 
@@ -44,9 +44,9 @@ def augment(crops: torch.Tensor, geometry: torch.Tensor):
 
 
 @torch.no_grad()
-def mean_relative_error(model: DistanceNet, cars: CarSet) -> float:
+def mean_relative_error(model: DistanceNet, objects: ObjectSet) -> float:
     model.eval()
-    crops, geometry, log_distance = to_tensors(cars)
+    crops, geometry, log_distance = to_tensors(objects)
     errors = []
     for i in range(0, len(crops), BATCH_SIZE * 4):
         predicted = model(
@@ -57,17 +57,23 @@ def mean_relative_error(model: DistanceNet, cars: CarSet) -> float:
     return float((torch.cat(errors).exp() - 1).mean())
 
 
+def validation_errors(model: DistanceNet, val: ObjectSet) -> dict[str, float]:
+    return {
+        kind: mean_relative_error(model, val.of_kind(kind)) for kind in TARGET_KINDS
+    }
+
+
 def train(
-    backbone: str, epochs: int, train_cars: CarSet, val_cars: CarSet
+    backbone: str, epochs: int, train_set: ObjectSet, val_set: ObjectSet
 ) -> DistanceNet:
     torch.manual_seed(0)
     model = DistanceNet(backbone).to(DEVICE)
     optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=1e-4)
-    steps_per_epoch = -(-len(train_cars.distances_m) // BATCH_SIZE)
+    steps_per_epoch = -(-len(train_set.distances_m) // BATCH_SIZE)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(
         optimizer, max_lr=1e-3, total_steps=epochs * steps_per_epoch
     )
-    crops, geometry, log_distance = to_tensors(train_cars)
+    crops, geometry, log_distance = to_tensors(train_set)
     model.head[-1].bias.data.fill_(log_distance.mean().item())
 
     best_error, best_state = float("inf"), None
@@ -86,10 +92,12 @@ def train(
             scheduler.step()
             total_loss += loss.item() * len(batch)
 
-        val_error = mean_relative_error(model, val_cars)
+        # Cars outnumber pedestrians, so pick the epoch by the mean of the two errors
+        errors = validation_errors(model, val_set)
+        val_error = float(np.mean(list(errors.values())))
         print(
             f"{backbone} epoch {epoch:2d}: train loss {total_loss / len(order):.4f}, "
-            f"val relative error {val_error * 100:.1f}%",
+            + ", ".join(f"val {k} {e * 100:.1f}%" for k, e in errors.items()),
             flush=True,
         )
         if val_error < best_error:
@@ -103,12 +111,15 @@ def train(
 
 
 @torch.no_grad()
-def predict_frame(model: DistanceNet, image: Image.Image, boxes) -> np.ndarray:
+def predict_frame(
+    model: DistanceNet, image: Image.Image, boxes: list[tuple[Box2D, str]]
+) -> np.ndarray:
+    """Distances for (box, kind) pairs found in one image."""
     if not boxes:
         return np.empty(0, dtype=np.float32)
-    crops = torch.from_numpy(np.stack([crop_car(image, box) for box in boxes]))
+    crops = torch.from_numpy(np.stack([crop_object(image, box) for box, _ in boxes]))
     geometry = torch.from_numpy(
-        np.stack([box_geometry(box, image.size) for box in boxes])
+        np.stack([box_geometry(box, image.size, kind) for box, kind in boxes])
     )
     return model(crops.to(DEVICE), geometry.to(DEVICE)).exp().cpu().numpy()
 
@@ -121,24 +132,24 @@ def evaluate_with_boxes(
 ) -> None:
     with result_writer(name) as writer:
         for warmup, frame in enumerate([frames[0], *frames]):
-            cars = [obj for obj in load_objects(frame) if is_clear_car(obj)]
+            targets = [obj for obj in load_objects(frame) if is_target(obj)]
             detections = source.in_frame(frame) if source else []
-            boxes = [d.box for d in detections] if source else [c.box for c in cars]
+            found = detections if source else targets
+            boxes = [(f.box, f.kind) for f in found]
             image = Image.open(image_path(frame)).convert("RGB")
             start = time.perf_counter()
             estimated = predict_frame(model, image, boxes)
             elapsed_ms = (time.perf_counter() - start) * 1000
             if warmup == 0:
                 continue
-            true_m = [car.distance_m for car in cars]
             if source is None:
-                writer.add(frame, elapsed_ms, true_m, list(estimated))
+                writer.add(frame, elapsed_ms, targets, list(estimated))
                 continue
             writer.add(
                 frame,
                 source.latency_ms[frame] + elapsed_ms,
-                true_m,
-                estimates_for_cars(cars, detections, estimated),
+                targets,
+                estimates_for_targets(targets, detections, estimated),
             )
 
 
@@ -180,11 +191,11 @@ def main() -> None:
             evaluate_on_test(load_trained(backbone), backbone, split, sources)
         return
 
-    cars = load_cars()
-    train_cars, val_cars = cars.subset(split.train), cars.subset(split.val)
+    objects = load_object_set()
+    train_set, val_set = objects.in_frames(split.train), objects.in_frames(split.val)
     for backbone in args.backbones:
         start = time.perf_counter()
-        model = train(backbone, args.epochs, train_cars, val_cars)
+        model = train(backbone, args.epochs, train_set, val_set)
         print(f"{backbone}: trained in {(time.perf_counter() - start) / 60:.1f} min")
         evaluate_on_test(model, backbone, split, sources)
 

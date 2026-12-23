@@ -36,16 +36,16 @@ class Perception:
 
 
 def available_results() -> list[str]:
-    return [n for n in RESULT_NAMES if (RESULTS / f"{n}_cars.csv").exists()]
+    return [n for n in RESULT_NAMES if (RESULTS / f"{n}_targets.csv").exists()]
 
 
-def load_perception(name: str) -> Perception:
-    with open(RESULTS / f"{name}_cars.csv") as f:
-        cars = list(csv.DictReader(f))
+def load_perception(name: str, kind: str = "Car") -> Perception:
+    with open(RESULTS / f"{name}_targets.csv") as f:
+        rows = [row for row in csv.DictReader(f) if row["kind"] == kind]
     with open(RESULTS / f"{name}_latency.csv") as f:
         latencies_ms = [float(row["latency_ms"]) for row in csv.DictReader(f)]
-    true_m = np.array([float(c["true_m"]) for c in cars])
-    estimated_m = np.array([float(c["estimated_m"] or "nan") for c in cars])
+    true_m = np.array([float(r["true_m"]) for r in rows])
+    estimated_m = np.array([float(r["estimated_m"] or "nan") for r in rows])
     return Perception(
         name=name,
         true_distances_m=true_m,
