@@ -4,6 +4,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from safety_sim import (
+    BOX_SOURCES,
+    DISTANCE_MODELS,
     available_results,
     brake_threshold_m,
     load_perception,
@@ -15,6 +17,8 @@ FAR_START_M = 300
 KITTI_MAX_LABEL_M = 80
 APPROACH_FIGURE = Path("figures/safety_approach.png")
 CUT_IN_FIGURE = Path("figures/safety_cut_in.png")
+DETECTOR_FIGURE = Path("figures/safety_with_detectors.png")
+SAFE_COLLISION_RATE = 0.05
 
 
 def plot_approach(perceptions, rng) -> None:
@@ -69,12 +73,66 @@ def plot_cut_in(perceptions, rng) -> None:
     print(f"saved {CUT_IN_FIGURE}")
 
 
+def shortest_safe_cut_in_m(perception, speed_kmph: float, rng) -> float:
+    for distance_m in np.arange(5, 120.5, 0.5):
+        impacts = simulate_impacts(perception, speed_kmph, distance_m, TRIALS, rng)
+        if (impacts > 0).mean() < SAFE_COLLISION_RATE:
+            return float(distance_m)
+    return np.nan
+
+
+def plot_with_detectors(perceptions, rng, speed_kmph: float = 50) -> None:
+    by_name = {p.name: p for p in perceptions}
+    fig, ax = plt.subplots(figsize=(12, 4.5), dpi=150)
+    width = 0.8 / len(BOX_SOURCES)
+    print(f"\nshortest cut-in with <5% collisions at {speed_kmph} km/h (m)")
+    for i, source in enumerate(BOX_SOURCES):
+        distances = [
+            shortest_safe_cut_in_m(by_name[m + source], speed_kmph, rng)
+            if m + source in by_name
+            else np.nan
+            for m in DISTANCE_MODELS
+        ]
+        print(source or "@ground_truth", " ".join(f"{d:6.1f}" for d in distances))
+        positions = np.arange(len(DISTANCE_MODELS)) + (i - 1.5) * width
+        bars = ax.bar(
+            positions,
+            distances,
+            width,
+            label=source.lstrip("@") or "ground-truth boxes",
+        )
+        for x, d in zip(positions, distances):
+            if np.isnan(d):
+                ax.text(
+                    x,
+                    1,
+                    "never",
+                    rotation=90,
+                    ha="center",
+                    va="bottom",
+                    color=bars.patches[0].get_facecolor(),
+                    fontsize=8,
+                )
+    ax.set_xticks(range(len(DISTANCE_MODELS)), DISTANCE_MODELS)
+    ax.set_ylabel("Shortest safe cut-in distance (m)\n(never = not safe within 120 m)")
+    ax.set_title(
+        f"B. Shortest cut-in a car survives at {speed_kmph} km/h "
+        f"(collision rate under {SAFE_COLLISION_RATE:.0%}), lower is better"
+    )
+    ax.grid(alpha=0.3, axis="y")
+    ax.legend()
+    fig.savefig(DETECTOR_FIGURE, bbox_inches="tight")
+    print(f"saved {DETECTOR_FIGURE}")
+
+
 def main() -> None:
     perceptions = [load_perception(name) for name in available_results()]
     for p in perceptions:
         print(f"{p.name}: worst delay {p.worst_delay_s * 1000:.0f} ms")
-    plot_approach(perceptions, np.random.default_rng(0))
-    plot_cut_in(perceptions, np.random.default_rng(0))
+    truth_boxes = [p for p in perceptions if "@" not in p.name]
+    plot_approach(truth_boxes, np.random.default_rng(0))
+    plot_cut_in(truth_boxes, np.random.default_rng(0))
+    plot_with_detectors(perceptions, np.random.default_rng(0))
 
 
 if __name__ == "__main__":

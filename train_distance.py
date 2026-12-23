@@ -1,5 +1,4 @@
 import argparse
-import csv
 import time
 from pathlib import Path
 
@@ -10,11 +9,12 @@ from PIL import Image
 from car_dataset import CarSet, box_geometry, crop_car, load_cars
 from distance_model import DistanceNet
 from kitti import image_path, is_clear_car, load_objects
-from splits import split_by_drive
+from matching import DetectorBoxes, estimates_for_cars, load_detector_boxes
+from result_files import result_writer
+from splits import Split, split_by_drive
 
 DEVICE = "mps" if torch.backends.mps.is_available() else "cpu"
 CHECKPOINTS = Path("checkpoints")
-RESULTS = Path("results")
 BATCH_SIZE = 128
 
 
@@ -104,6 +104,8 @@ def train(
 
 @torch.no_grad()
 def predict_frame(model: DistanceNet, image: Image.Image, boxes) -> np.ndarray:
+    if not boxes:
+        return np.empty(0, dtype=np.float32)
     crops = torch.from_numpy(np.stack([crop_car(image, box) for box in boxes]))
     geometry = torch.from_numpy(
         np.stack([box_geometry(box, image.size) for box in boxes])
@@ -111,28 +113,49 @@ def predict_frame(model: DistanceNet, image: Image.Image, boxes) -> np.ndarray:
     return model(crops.to(DEVICE), geometry.to(DEVICE)).exp().cpu().numpy()
 
 
-def evaluate_on_test(model: DistanceNet, name: str, test_frames: set[str]) -> None:
-    model.eval()
-    RESULTS.mkdir(exist_ok=True)
-    frames = sorted(test_frames)
-    with (
-        open(RESULTS / f"{name}_cars.csv", "w", newline="") as cars_file,
-        open(RESULTS / f"{name}_latency.csv", "w", newline="") as latency_file,
-    ):
-        cars, latency = csv.writer(cars_file), csv.writer(latency_file)
-        cars.writerow(["frame", "true_m", "estimated_m"])
-        latency.writerow(["frame", "latency_ms"])
+def evaluate_with_boxes(
+    model: DistanceNet,
+    name: str,
+    frames: list[str],
+    source: DetectorBoxes | None,
+) -> None:
+    with result_writer(name) as writer:
         for warmup, frame in enumerate([frames[0], *frames]):
-            objects = [obj for obj in load_objects(frame) if is_clear_car(obj)]
+            cars = [obj for obj in load_objects(frame) if is_clear_car(obj)]
+            detections = source.in_frame(frame) if source else []
+            boxes = [d.box for d in detections] if source else [c.box for c in cars]
             image = Image.open(image_path(frame)).convert("RGB")
             start = time.perf_counter()
-            estimated = predict_frame(model, image, [obj.box for obj in objects])
+            estimated = predict_frame(model, image, boxes)
             elapsed_ms = (time.perf_counter() - start) * 1000
             if warmup == 0:
                 continue
-            latency.writerow([frame, f"{elapsed_ms:.2f}"])
-            for obj, distance in zip(objects, estimated):
-                cars.writerow([frame, obj.distance_m, f"{distance:.3f}"])
+            true_m = [car.distance_m for car in cars]
+            if source is None:
+                writer.add(frame, elapsed_ms, true_m, list(estimated))
+                continue
+            writer.add(
+                frame,
+                source.latency_ms[frame] + elapsed_ms,
+                true_m,
+                estimates_for_cars(cars, detections, estimated),
+            )
+
+
+def evaluate_on_test(
+    model: DistanceNet, backbone: str, split: Split, sources: list[DetectorBoxes]
+) -> None:
+    model.eval()
+    frames = sorted(split.test)
+    evaluate_with_boxes(model, f"own_{backbone}", frames, None)
+    for source in sources:
+        evaluate_with_boxes(model, f"own_{backbone}@{source.name}", frames, source)
+
+
+def load_trained(backbone: str) -> DistanceNet:
+    model = DistanceNet(backbone).to(DEVICE)
+    model.load_state_dict(torch.load(CHECKPOINTS / f"{backbone}.pt"))
+    return model
 
 
 def main() -> None:
@@ -143,16 +166,27 @@ def main() -> None:
         choices=["geometry", "mobilenet", "resnet18", "resnet50"],
     )
     parser.add_argument("--epochs", type=int, default=15)
+    parser.add_argument(
+        "--evaluate-only",
+        action="store_true",
+        help="skip training and evaluate the saved checkpoints",
+    )
     args = parser.parse_args()
 
-    cars = load_cars()
     split = split_by_drive()
+    sources = load_detector_boxes(split.val)
+    if args.evaluate_only:
+        for backbone in args.backbones:
+            evaluate_on_test(load_trained(backbone), backbone, split, sources)
+        return
+
+    cars = load_cars()
     train_cars, val_cars = cars.subset(split.train), cars.subset(split.val)
     for backbone in args.backbones:
         start = time.perf_counter()
         model = train(backbone, args.epochs, train_cars, val_cars)
         print(f"{backbone}: trained in {(time.perf_counter() - start) / 60:.1f} min")
-        evaluate_on_test(model, f"own_{backbone}", split.test)
+        evaluate_on_test(model, backbone, split, sources)
 
 
 if __name__ == "__main__":

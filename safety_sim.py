@@ -10,7 +10,7 @@ RESULTS = Path("results")
 DECEL_MPS2 = 7.0
 NEAREST_CARS = 200
 MARGIN_PERCENTILE = 99
-RESULT_NAMES = [
+DISTANCE_MODELS = [
     "depth_small",
     "depth_base",
     "depth_large",
@@ -19,13 +19,15 @@ RESULT_NAMES = [
     "own_resnet18",
     "own_resnet50",
 ]
+BOX_SOURCES = ["", "@faster_rcnn", "@yolo11", "@rtdetr"]
+RESULT_NAMES = [model + source for source in BOX_SOURCES for model in DISTANCE_MODELS]
 
 
 @dataclass(frozen=True)
 class Perception:
     name: str
     true_distances_m: np.ndarray
-    relative_errors: np.ndarray
+    relative_errors: np.ndarray  # NaN where the detector missed the car
     latencies_s: np.ndarray
 
     @property
@@ -43,7 +45,7 @@ def load_perception(name: str) -> Perception:
     with open(RESULTS / f"{name}_latency.csv") as f:
         latencies_ms = [float(row["latency_ms"]) for row in csv.DictReader(f)]
     true_m = np.array([float(c["true_m"]) for c in cars])
-    estimated_m = np.array([float(c["estimated_m"]) for c in cars])
+    estimated_m = np.array([float(c["estimated_m"] or "nan") for c in cars])
     return Perception(
         name=name,
         true_distances_m=true_m,
@@ -57,9 +59,18 @@ def trigger_distance_m(speed_kmph: float, worst_delay_s: float) -> float:
     return speed_mps * worst_delay_s + speed_mps**2 / (2 * DECEL_MPS2)
 
 
-def errors_near(perception: Perception, distance_m: float) -> np.ndarray:
+def errors_with_misses_near(perception: Perception, distance_m: float) -> np.ndarray:
     nearest = np.argsort(np.abs(perception.true_distances_m - distance_m))
     return perception.relative_errors[nearest[:NEAREST_CARS]]
+
+
+def errors_near(perception: Perception, distance_m: float) -> np.ndarray:
+    errors = errors_with_misses_near(perception, distance_m)
+    return errors[~np.isnan(errors)]
+
+
+def detection_rate_near(perception: Perception, distance_m: float) -> float:
+    return float((~np.isnan(errors_with_misses_near(perception, distance_m))).mean())
 
 
 def brake_threshold_m(perception: Perception, speed_kmph: float) -> float:
@@ -82,16 +93,20 @@ def simulate_impacts(
     threshold_m = brake_threshold_m(perception, speed_kmph)
 
     latency_s = rng.choice(perception.latencies_s, trials)
-    relative_error = rng.choice(
-        errors_near(perception, min(start_distance_m, trigger_m)), trials
-    )
+    near_m = min(start_distance_m, trigger_m)
+    relative_error = rng.choice(errors_near(perception, near_m), trials)
+    detection_rate = max(detection_rate_near(perception, near_m), 1e-6)
+    missed_frames = rng.geometric(detection_rate, trials) - 1
     first_frame_phase = rng.random(trials)
 
     frame_step_m = speed_mps * latency_s
-    frames_until_trigger = np.ceil(
-        (start_distance_m - threshold_m / (1 + relative_error)) / frame_step_m
-        - first_frame_phase
-    ).clip(min=0)
+    frames_until_trigger = (
+        np.ceil(
+            (start_distance_m - threshold_m / (1 + relative_error)) / frame_step_m
+            - first_frame_phase
+        ).clip(min=0)
+        + missed_frames
+    )
     capture_distance_m = start_distance_m - frame_step_m * (
         first_frame_phase + frames_until_trigger
     )
