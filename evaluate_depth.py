@@ -1,21 +1,15 @@
 import argparse
 import csv
-import random
 import time
 from pathlib import Path
 
 from PIL import Image
 
 from depth_baseline import MODELS, DepthModel, box_distance_m
-from kitti import frame_ids, image_path, is_clear_car, load_objects
+from kitti import image_path, is_clear_car, load_objects
+from splits import split_by_drive
 
 RESULTS = Path("results")
-SEED = 0
-
-
-def sample_frames(count: int) -> list[str]:
-    frames = [f for f in frame_ids() if any(map(is_clear_car, load_objects(f)))]
-    return sorted(random.Random(SEED).sample(frames, count))
 
 
 def evaluate(size: str, frames: list[str]) -> None:
@@ -55,11 +49,10 @@ def evaluate(size: str, frames: list[str]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--frames", type=int, default=500)
     parser.add_argument("--sizes", nargs="+", choices=MODELS, default=list(MODELS))
     args = parser.parse_args()
 
-    frames = sample_frames(args.frames)
+    frames = sorted(split_by_drive().test)
     for size in args.sizes:
         evaluate(size, frames)
 

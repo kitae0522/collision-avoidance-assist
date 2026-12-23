@@ -3,8 +3,12 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from depth_baseline import MODELS
-from safety_sim import brake_threshold_m, load_perception, simulate_impacts
+from safety_sim import (
+    available_results,
+    brake_threshold_m,
+    load_perception,
+    simulate_impacts,
+)
 
 TRIALS = 20000
 FAR_START_M = 300
@@ -66,7 +70,7 @@ def plot_cut_in(perceptions, rng) -> None:
 
 
 def main() -> None:
-    perceptions = [load_perception(name) for name in MODELS]
+    perceptions = [load_perception(name) for name in available_results()]
     for p in perceptions:
         print(f"{p.name}: worst delay {p.worst_delay_s * 1000:.0f} ms")
     plot_approach(perceptions, np.random.default_rng(0))

@@ -5,7 +5,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from depth_baseline import MODELS
+from safety_sim import available_results
 
 RESULTS = Path("results")
 FIGURE = Path("figures/depth_error_by_distance.png")
@@ -26,13 +26,13 @@ def main() -> None:
     fig, ax = plt.subplots(figsize=(8, 5), dpi=150)
     bin_labels = [f"{lo}-{hi}" for lo, hi in itertools.pairwise(BIN_EDGES_M)]
 
-    for size in MODELS:
-        cars = read_columns(RESULTS / f"depth_{size}_cars.csv")
-        latency_ms = read_columns(RESULTS / f"depth_{size}_latency.csv")["latency_ms"]
+    for name in available_results():
+        cars = read_columns(RESULTS / f"{name}_cars.csv")
+        latency_ms = read_columns(RESULTS / f"{name}_latency.csv")["latency_ms"]
         error_m = cars["estimated_m"] - cars["true_m"]
         bins = np.digitize(cars["true_m"], BIN_EDGES_M) - 1
 
-        print(f"\n== {size}: {len(error_m)} cars")
+        print(f"\n== {name}: {len(error_m)} cars")
         print(
             f"latency ms: median {np.median(latency_ms):.0f}, "
             f"p95 {np.percentile(latency_ms, 95):.0f}, max {latency_ms.max():.0f}"
@@ -62,12 +62,12 @@ def main() -> None:
             bin_labels,
             maes,
             marker="o",
-            label=f"{size} (median {np.median(latency_ms):.0f} ms)",
+            label=f"{name} (median {np.median(latency_ms):.0f} ms)",
         )
 
     ax.set_xlabel("True distance (m)")
     ax.set_ylabel("Mean absolute error (m)")
-    ax.set_title("Depth Anything V2 distance error on KITTI cars")
+    ax.set_title("Distance error on KITTI cars (held-out drives)")
     ax.set_ylim(bottom=0)
     ax.grid(alpha=0.3)
     ax.legend()

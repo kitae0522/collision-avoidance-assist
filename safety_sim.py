@@ -9,6 +9,16 @@ from impact_speed import get_impact_speed
 RESULTS = Path("results")
 DECEL_MPS2 = 7.0
 NEAREST_CARS = 200
+MARGIN_PERCENTILE = 99
+RESULT_NAMES = [
+    "depth_small",
+    "depth_base",
+    "depth_large",
+    "own_geometry",
+    "own_mobilenet",
+    "own_resnet18",
+    "own_resnet50",
+]
 
 
 @dataclass(frozen=True)
@@ -23,10 +33,14 @@ class Perception:
         return 2 * float(np.percentile(self.latencies_s, 95))
 
 
+def available_results() -> list[str]:
+    return [n for n in RESULT_NAMES if (RESULTS / f"{n}_cars.csv").exists()]
+
+
 def load_perception(name: str) -> Perception:
-    with open(RESULTS / f"depth_{name}_cars.csv") as f:
+    with open(RESULTS / f"{name}_cars.csv") as f:
         cars = list(csv.DictReader(f))
-    with open(RESULTS / f"depth_{name}_latency.csv") as f:
+    with open(RESULTS / f"{name}_latency.csv") as f:
         latencies_ms = [float(row["latency_ms"]) for row in csv.DictReader(f)]
     true_m = np.array([float(c["true_m"]) for c in cars])
     estimated_m = np.array([float(c["estimated_m"]) for c in cars])
@@ -50,7 +64,9 @@ def errors_near(perception: Perception, distance_m: float) -> np.ndarray:
 
 def brake_threshold_m(perception: Perception, speed_kmph: float) -> float:
     trigger_m = trigger_distance_m(speed_kmph, perception.worst_delay_s)
-    overestimate = max(float(np.percentile(errors_near(perception, trigger_m), 95)), 0)
+    overestimate = max(
+        float(np.percentile(errors_near(perception, trigger_m), MARGIN_PERCENTILE)), 0
+    )
     return trigger_m * (1 + overestimate)
 
 
