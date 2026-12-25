@@ -59,12 +59,18 @@ def mean_relative_error(model: DistanceNet, objects: ObjectSet) -> float:
 
 def validation_errors(model: DistanceNet, val: ObjectSet) -> dict[str, float]:
     return {
-        kind: mean_relative_error(model, val.of_kind(kind)) for kind in TARGET_KINDS
+        kind: mean_relative_error(model, val.of_kind(kind))
+        for kind in TARGET_KINDS
+        if kind in val.kinds
     }
 
 
 def train(
-    backbone: str, epochs: int, train_set: ObjectSet, val_set: ObjectSet
+    backbone: str,
+    epochs: int,
+    train_set: ObjectSet,
+    val_set: ObjectSet,
+    checkpoint: str,
 ) -> DistanceNet:
     torch.manual_seed(0)
     model = DistanceNet(backbone).to(DEVICE)
@@ -106,7 +112,7 @@ def train(
 
     model.load_state_dict(best_state)
     CHECKPOINTS.mkdir(exist_ok=True)
-    torch.save(best_state, CHECKPOINTS / f"{backbone}.pt")
+    torch.save(best_state, CHECKPOINTS / f"{checkpoint}.pt")
     return model
 
 
@@ -163,10 +169,51 @@ def evaluate_on_test(
         evaluate_with_boxes(model, f"own_{backbone}@{source.name}", frames, source)
 
 
-def load_trained(backbone: str) -> DistanceNet:
+def load_trained(backbone: str, checkpoint: str | None = None) -> DistanceNet:
     model = DistanceNet(backbone).to(DEVICE)
-    model.load_state_dict(torch.load(CHECKPOINTS / f"{backbone}.pt"))
-    return model
+    model.load_state_dict(torch.load(CHECKPOINTS / f"{checkpoint or backbone}.pt"))
+    return model.eval()
+
+
+@torch.no_grad()
+def print_errors_by_distance(name: str, model: DistanceNet, objects: ObjectSet) -> None:
+    crops, geometry, _ = to_tensors(objects)
+    predicted = torch.cat(
+        [
+            model(crops[i : i + 512].to(DEVICE), geometry[i : i + 512].to(DEVICE)).cpu()
+            for i in range(0, len(crops), 512)
+        ]
+    )
+    errors = predicted.exp().numpy() - objects.distances_m
+    bands = []
+    for low, high in ((0, 15), (15, 30), (30, 80)):
+        near = (objects.distances_m >= low) & (objects.distances_m < high)
+        bands.append(f"{low}-{high} m {np.abs(errors[near]).mean():.2f}")
+    print(
+        f"{name:38s} MAE {np.abs(errors).mean():.2f} m, bias {errors.mean():+.2f} m "
+        f"({', '.join(bands)})"
+    )
+
+
+def train_on_sim(backbones: list[str], epochs: int) -> None:
+    from sim_dataset import load_sim_object_set, split_by_scenario
+
+    objects = load_sim_object_set()
+    split = split_by_scenario(objects)
+    train_set, val_set = objects.in_frames(split.train), objects.in_frames(split.val)
+    test_set = objects.in_frames(split.test)
+    for backbone in backbones:
+        sim_model = train(backbone, epochs, train_set, val_set, f"sim_{backbone}")
+        sim_model.eval()
+        kitti_model = load_trained(backbone)
+        for kind in TARGET_KINDS:
+            of_kind = test_set.of_kind(kind)
+            print_errors_by_distance(
+                f"KITTI-trained {backbone} {kind}", kitti_model, of_kind
+            )
+            print_errors_by_distance(
+                f"sim-trained {backbone} {kind}", sim_model, of_kind
+            )
 
 
 def main() -> None:
@@ -178,11 +225,19 @@ def main() -> None:
     )
     parser.add_argument("--epochs", type=int, default=15)
     parser.add_argument(
+        "--sim",
+        action="store_true",
+        help="train and test on MetaDrive frames instead of KITTI",
+    )
+    parser.add_argument(
         "--evaluate-only",
         action="store_true",
         help="skip training and evaluate the saved checkpoints",
     )
     args = parser.parse_args()
+    if args.sim:
+        train_on_sim(args.backbones, args.epochs)
+        return
 
     split = split_by_drive()
     sources = load_detector_boxes(split.val)
@@ -195,7 +250,7 @@ def main() -> None:
     train_set, val_set = objects.in_frames(split.train), objects.in_frames(split.val)
     for backbone in args.backbones:
         start = time.perf_counter()
-        model = train(backbone, args.epochs, train_set, val_set)
+        model = train(backbone, args.epochs, train_set, val_set, backbone)
         print(f"{backbone}: trained in {(time.perf_counter() - start) / 60:.1f} min")
         evaluate_on_test(model, backbone, split, sources)
 
